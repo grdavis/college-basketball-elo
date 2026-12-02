@@ -31,6 +31,9 @@ DEFAULT_HTTP_TIMEOUT_MS = 60000
 MAX_ATTEMPTS = 2
 # A sentence or two plus a short bullet list, not a dump of the slate.
 MAX_NOTE_CHARS = 2000
+# Absolute away-team spread at or above this is not a wager note game.
+# Exactly 15 is out. Under 15 can still be called.
+MAX_ABS_SPREAD = 15
 # Worked example for the away-team spread sign. Kept in the prompt so a
 # +2.2 model number against a -3.5 Vegas number is fading the away team.
 SIGN_EXAMPLE = (
@@ -135,14 +138,17 @@ def _write_daily_note(predictions_df, rankings_df, date_str):
 		return None
 
 	ranks = _rank_lookup(rankings_df)
-	game_lines = _games_table(predictions_df, ranks)
+	game_lines, blocked = _games_table(predictions_df, ranks)
 	if not game_lines:
-		print("Daily wager note skipped: no games with a live spread")
+		if blocked:
+			print("Daily wager note skipped: no games under a {0}-point spread".format(MAX_ABS_SPREAD))
+		else:
+			print("Daily wager note skipped: no games with a live spread")
 		return None
 
 	prompt = _prompt(date_str, _top10_line(rankings_df), game_lines)
 	text = _generate(prompt, api_key)
-	note = _clean_note(text)
+	note = _drop_blocked_bullets(_clean_note(text), blocked)
 	if not note:
 		print("Daily wager note skipped: Gemini call failed")
 		return None
@@ -305,6 +311,74 @@ def _trim_to_sentence(text):
 	return text.strip()
 
 
+def spread_blocked(model_spread, vegas_spread):
+	"""True when either away-team spread is 15 points or wider.
+
+	Exactly 15 is out. Under 15 is still eligible. None means that number
+	is missing and does not by itself block the game.
+	"""
+	return _abs_spread_blocked(model_spread) or _abs_spread_blocked(vegas_spread)
+
+
+def _abs_spread_blocked(spread):
+	if spread is None:
+		return False
+	return abs(round(float(spread), 1)) >= MAX_ABS_SPREAD
+
+
+def _drop_blocked_bullets(note, blocked):
+	"""Remove published bullets for games at a 15-point spread or more.
+
+	The prompt already omits those games. This is the backstop so a model
+	bullet cannot put one on the page.
+	"""
+	if not note:
+		return None
+	if not blocked:
+		return note
+	kept = []
+	removed = 0
+	for line in note.replace("\r\n", "\n").split("\n"):
+		item = _bullet_item(line.strip())
+		if item is not None and _bullet_is_blocked(item, blocked):
+			removed += 1
+			continue
+		kept.append(line)
+	if removed:
+		print("Daily wager note: removed {0} bullet(s) at a {1}-point spread".format(removed, MAX_ABS_SPREAD))
+	text = "\n".join(kept).strip()
+	return text or None
+
+
+def _bullet_is_blocked(bullet, blocked):
+	for away, home in blocked:
+		if _name_in_text(away, bullet) or _name_in_text(home, bullet):
+			return True
+	return False
+
+
+def _name_in_text(name, text):
+	"""True when name appears as its own team, not as a prefix of a longer one."""
+	name = _strip_star(name).strip()
+	if not name:
+		return False
+	start = 0
+	while True:
+		at = text.find(name, start)
+		if at < 0:
+			return False
+		end = at + len(name)
+		before_ok = at == 0 or not text[at - 1].isalnum()
+		if before_ok and (end == len(text) or not text[end].isalnum()):
+			rest = text[end:]
+			# "Iowa" is not a hit inside "Iowa State".
+			if rest.startswith(" ") and len(rest) > 1 and rest[1].isupper():
+				start = at + 1
+				continue
+			return True
+		start = at + 1
+
+
 def side_call(model_spread, vegas_spread):
 	"""Which side to take versus the market.
 
@@ -403,7 +477,13 @@ def _site(value):
 
 
 def _games_table(predictions_df, ranks):
+	"""Return prompt rows and matchups blocked for a 15-point spread.
+
+	Blocked games are left out of the rows so the model is not given a bullet
+	to copy. The caller also strips them from the published note.
+	"""
 	lines = []
+	blocked = []
 	for _, row in predictions_df.iterrows():
 		vegas = _number(row["Live Away Spread"])
 		if vegas is None:
@@ -411,6 +491,9 @@ def _games_table(predictions_df, ranks):
 		away = str(row["Away"])
 		home = str(row["Home"])
 		model = _number(row["Away Pred. Spread"])
+		if spread_blocked(model, vegas):
+			blocked.append((away, home))
+			continue
 		gap = _number(row["Abs. Pred. Diff."])
 		if gap is None and model is not None:
 			gap = round(abs(vegas - model), 1)
@@ -435,7 +518,7 @@ def _games_table(predictions_df, ranks):
 				reading=reading,
 			)
 		)
-	return lines
+	return lines, blocked
 
 
 def _prompt(date_str, top10, game_lines):
@@ -470,6 +553,11 @@ def _prompt(date_str, top10, game_lines):
 		"Vegas AND you name the side that implies. If the model and Vegas favor different "
 		"teams, that is not \"keep it close.\" If you use that phrase, put it in the intro "
 		"sentences, not in a bullet.\n\n"
+		"Hard rule: do not highlight any game where the absolute Vegas spread is {cap} or more, "
+		"or the absolute model predicted spread is {cap} or more. Both numbers are the away "
+		"team's spread, same sign rules as above. A game at exactly {cap} is out. Under {cap} "
+		"can still be called. Those games are already omitted from the table. Do not mention "
+		"them in the prose or the bullets.\n\n"
 		"Use your judgment about which games are worth a look. These are typical interesting "
 		"spots, not a hard filter:\n"
 		"- At least one of the two teams is in the Elo top 50.\n"
@@ -485,6 +573,7 @@ def _prompt(date_str, top10, game_lines):
 		"{table}\n"
 	).format(
 		example=SIGN_EXAMPLE,
+		cap=MAX_ABS_SPREAD,
 		date=date_str or "today",
 		top10=top10 or "unavailable",
 		table=table,

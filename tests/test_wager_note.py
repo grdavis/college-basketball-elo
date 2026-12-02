@@ -128,7 +128,8 @@ class GeminiCallTests(unittest.TestCase):
 	def _slate(self):
 		return _frame([
 			_game("Duke", "UConn", live=-2.0, model=-1.5, gap=0.5, neutral=1, away_prob="48%", home_prob="52%"),
-			_game("Southern", "Nebraska", live=20.0, model=8.0, gap=12.0),
+			# Under 15, so a live spread still reaches the model. The cap test covers 15.
+			_game("Southern", "Nebraska", live=10.0, model=4.0, gap=6.0),
 			_game("Memphis", "Penn State", live="NL", model=-0.4, gap="N/A"),
 		])
 
@@ -246,8 +247,67 @@ class GeminiCallTests(unittest.TestCase):
 			start = at + 1
 		self.assertGreater(found, 0)
 
+	@patch("wager_note.requests.post")
+	def test_fifteen_point_spreads_are_absent_from_the_bullets(self, post):
+		post.return_value = _ok_response(
+			"Two calls.\n\n"
+			"- Iowa State vs Tennessee: Vegas Iowa State -3.5, model Iowa State +2.2. Take Tennessee.\n"
+			"- Grambling vs New Orleans: Vegas Grambling +15, model Grambling +2. Take New Orleans.\n"
+			"- Longwood vs George Mason: Vegas Longwood +4, model Longwood -15. Take Longwood.\n"
+			"- High Point vs Purdue: Vegas High Point -14.5, model High Point +3. Take Purdue.\n"
+		)
+		slate = _frame([
+			_game("Iowa State", "Tennessee", live=-3.5, model=2.2, gap=5.7, neutral=1, away_prob="42%", home_prob="58%"),
+			_game("Grambling", "New Orleans", live=15, model=2.0, gap=13),
+			_game("Longwood", "George Mason", live=4, model=-15, gap=19),
+			_game("High Point", "Purdue", live=-14.5, model=3, gap=17.5),
+		])
+		note = wager_note.write_daily_note(slate, _rankings(), "2026-11-26")
+		bullets = [line.strip() for line in note.splitlines() if line.strip().startswith("-")]
+		joined = "\n".join(bullets)
+		self.assertIn(
+			"Iowa State vs Tennessee: Vegas Iowa State -3.5, model Iowa State +2.2. Take Tennessee.",
+			joined,
+		)
+		self.assertIn("High Point vs Purdue", joined)
+		self.assertNotIn("Grambling", joined)
+		self.assertNotIn("New Orleans", joined)
+		self.assertNotIn("Longwood", joined)
+		self.assertNotIn("George Mason", joined)
+		prompt = post.call_args.kwargs["json"]["contents"][0]["parts"][0]["text"]
+		self.assertNotIn("Grambling", prompt)
+		self.assertNotIn("New Orleans", prompt)
+		self.assertNotIn("Longwood", prompt)
+		self.assertNotIn("George Mason", prompt)
+		self.assertIn("High Point", prompt)
+		self.assertIn(
+			"do not highlight any game where the absolute Vegas spread is 15 or more, "
+			"or the absolute model predicted spread is 15 or more",
+			prompt,
+		)
+		self.assertIn("A game at exactly 15 is out.", prompt)
+
+	@patch("wager_note.requests.post")
+	def test_only_fifteen_point_games_skips_the_call(self, post):
+		slate = _frame([
+			_game("Grambling", "New Orleans", live=-15, model=2),
+			_game("Longwood", "George Mason", live=3, model=15),
+		])
+		note = wager_note.write_daily_note(slate, _rankings(), "2026-11-26")
+		self.assertIsNone(note)
+		post.assert_not_called()
+
 
 class SideReadingTests(unittest.TestCase):
+	def test_fifteen_is_out_and_under_fifteen_is_not(self):
+		self.assertTrue(wager_note.spread_blocked(2.0, 15))
+		self.assertTrue(wager_note.spread_blocked(2.0, -15))
+		self.assertTrue(wager_note.spread_blocked(15, 3))
+		self.assertTrue(wager_note.spread_blocked(-15, 3))
+		self.assertFalse(wager_note.spread_blocked(2.2, -3.5))
+		self.assertFalse(wager_note.spread_blocked(3, -14.5))
+		self.assertFalse(wager_note.spread_blocked(-14.9, 2))
+
 	def test_iowa_state_plus_2_2_versus_vegas_minus_3_5_takes_tennessee(self):
 		self.assertEqual(wager_note.side_call(2.2, -3.5), "home")
 		text = wager_note.describe_side("Iowa State", "Tennessee", 2.2, -3.5)
