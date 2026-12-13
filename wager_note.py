@@ -14,6 +14,7 @@ x-goog-api-key header and is never printed.
 
 import html
 import os
+import re
 import time
 from urllib.parse import quote
 
@@ -43,6 +44,11 @@ SIGN_EXAMPLE = (
 	"The model is fading Iowa State relative to the market."
 )
 TRANSIENT_STATUS = {408, 429, 500, 502, 503, 504}
+# A published bullet is one plain line: matchup, both spreads, and the rec.
+# Anything else, including a cut-off "Bullet: `..." fragment, is not a bullet.
+_BULLET_LINE = re.compile(
+	r"^.+ vs .+: Vegas .+ [+-]\d+(?:\.\d+)?, model .+ [+-]\d+(?:\.\d+)?\. (?:Take .+|No side)\.$"
+)
 
 _ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent"
 
@@ -148,9 +154,12 @@ def _write_daily_note(predictions_df, rankings_df, date_str):
 
 	prompt = _prompt(date_str, _top10_line(rankings_df), game_lines)
 	text = _generate(prompt, api_key)
+	if not text:
+		print("Daily wager note skipped: Gemini call failed")
+		return None
 	note = _drop_blocked_bullets(_clean_note(text), blocked)
 	if not note:
-		print("Daily wager note skipped: Gemini call failed")
+		print("Daily wager note skipped: model text was not a usable note")
 		return None
 	print("Daily wager note added ({0} characters)".format(len(note)))
 	return note
@@ -267,10 +276,46 @@ def _clean_note(text):
 		cleaned = cleaned[1:-1].strip()
 	if len(cleaned) > MAX_NOTE_CHARS:
 		cleaned = _cap_note(cleaned)
-	cleaned = cleaned.strip()
-	if not cleaned:
+	return _usable_note(cleaned)
+
+
+def _usable_note(text):
+	"""Keep a sentence and complete bullets. Drop a broken fragment.
+
+	The page was publishing a cut-off line that started with "). Bullet: `"
+	and never reached a recommendation. That is not a note.
+	"""
+	if not text:
 		return None
-	return cleaned
+	kept = []
+	for line in text.replace("\r\n", "\n").split("\n"):
+		raw = line.strip()
+		if not raw:
+			continue
+		item = _bullet_item(raw)
+		if item is not None:
+			if _bullet_line_ok(item):
+				kept.append("- " + item)
+			continue
+		if _prose_line_ok(raw):
+			kept.append(raw)
+	cleaned = "\n".join(kept).strip()
+	return cleaned or None
+
+
+def _bullet_line_ok(item):
+	if "`" in item or "Bullet" in item:
+		return False
+	return _BULLET_LINE.match(item) is not None
+
+
+def _prose_line_ok(line):
+	"""A real sentence. A fragment that starts with punctuation is not one."""
+	if "`" in line or "Bullet" in line:
+		return False
+	if not line[0].isalpha():
+		return False
+	return line[-1] in ".?!"
 
 
 def _strip_fences(text):
@@ -532,10 +577,13 @@ def _prompt(date_str, top10, game_lines):
 		"games are worth considering a wager on.\n\n"
 		"Shape of the note: one or two sentences of prose, then a bulleted list someone "
 		"can scan. Keep the prose. The list is the quick read. Do not dump every game. "
-		"No headings, no preamble, and no disclaimer paragraph.\n\n"
-		"Each bullet is one line and nothing more: matchup, Vegas spread, model spread, "
-		"and the rec. No sentences inside the bullet about who is favored. Do not explain "
-		"the call. Copy the Bullet column exactly, including the rec. Do not flip it.\n\n"
+		"No headings, no preamble, and no disclaimer paragraph. If you have no bullet, "
+		"the prose is one sentence and it must not name a matchup.\n\n"
+		"Each bullet is one plain line and nothing more: matchup, Vegas spread, model "
+		"spread, and the rec. Start the line with \"- \". No backticks. Do not write the "
+		"column name Bullet. Do not echo the table. No sentences inside the bullet about "
+		"who is favored. Do not explain the call. Use the numbers and the rec from that "
+		"game's Bullet column. Do not flip the rec.\n\n"
 		"Format samples only. Do not include these games unless they are in the table below:\n"
 		"- Iowa State vs Tennessee: Vegas Iowa State -3.5, model Iowa State +2.2. Take Tennessee.\n"
 		"- Michigan vs Miami: Vegas Michigan +2.5, model Michigan -6.2. Take Michigan.\n\n"
@@ -558,12 +606,14 @@ def _prompt(date_str, top10, game_lines):
 		"team's spread, same sign rules as above. A game at exactly {cap} is out. Under {cap} "
 		"can still be called. Those games are already omitted from the table. Do not mention "
 		"them in the prose or the bullets.\n\n"
-		"Use your judgment about which games are worth a look. These are typical interesting "
-		"spots, not a hard filter:\n"
-		"- At least one of the two teams is in the Elo top 50.\n"
-		"- The absolute gap between the model spread and the Vegas spread is 5 points or more.\n"
-		"- The current Vegas absolute spread is under 12.5.\n"
-		"Also mention a matchup of two Elo top-10 teams even when the gap is small.\n"
+		"Use your judgment about which other games are worth a look. These spots are not a "
+		"hard filter that blocks every other game under the 15-point rule, but a game that "
+		"meets one of them must be a bullet:\n"
+		"- At least one of the two teams is in the Elo top 50, the absolute gap is 5 points "
+		"or more, and the Vegas absolute spread is under 12.5.\n"
+		"- The two teams are both in the Elo top 10, even when the gap is small.\n"
+		"If no game in the table meets either line, and you have no other game worth a bullet, "
+		"write one sentence that says so. Do not name a matchup you are not bulleting.\n"
 		"Games with no live Vegas spread are already omitted. Do not invent lines for them.\n"
 		"A blank Elo rank means the team is outside the top 100.\n"
 		"A trailing * on a team name means the team is new to the model and its rating is thin.\n\n"
