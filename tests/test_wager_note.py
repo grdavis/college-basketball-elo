@@ -286,6 +286,38 @@ class GeminiCallTests(unittest.TestCase):
 			prompt,
 		)
 		self.assertIn("A game at exactly 15 is out.", prompt)
+		self.assertIn("must be a bullet", prompt)
+		self.assertIn("No backticks.", prompt)
+		self.assertNotIn("Copy the Bullet column exactly", prompt)
+
+	@patch("wager_note.requests.post")
+	def test_broken_bullet_fragment_is_not_published(self, post):
+		post.return_value = _ok_response(
+			"). Bullet: `Le Moyne vs Fairfield: Vegas Le Moyne +6.5, model Le Moyne +12.7."
+		)
+		slate = _frame([
+			_game("Le Moyne", "Fairfield", live=6.5, model=12.7, gap=6.2),
+			_game("Duke", "UConn", live=-2.0, model=-1.5, gap=0.5, neutral=1),
+		])
+		note = wager_note.write_daily_note(slate, _rankings(), "2026-12-13")
+		self.assertIsNone(note)
+
+	@patch("wager_note.requests.post")
+	def test_fragment_is_dropped_and_a_real_bullet_is_kept(self, post):
+		post.return_value = _ok_response(
+			"One game is worth a look.\n"
+			"- Duke vs UConn: Vegas Duke -2, model Duke -1.5. Take UConn.\n"
+			"). Bullet: `Le Moyne vs Fairfield: Vegas Le Moyne +6.5, model Le Moyne +12.7."
+		)
+		slate = _frame([
+			_game("Le Moyne", "Fairfield", live=6.5, model=12.7, gap=6.2),
+			_game("Duke", "UConn", live=-2.0, model=-1.5, gap=0.5, neutral=1),
+		])
+		note = wager_note.write_daily_note(slate, _rankings(), "2026-12-13")
+		self.assertIn("One game is worth a look.", note)
+		self.assertIn("Duke vs UConn: Vegas Duke -2, model Duke -1.5. Take UConn.", note)
+		self.assertNotIn("Le Moyne", note)
+		self.assertNotIn("Bullet", note)
 
 	@patch("wager_note.requests.post")
 	def test_only_fifteen_point_games_skips_the_call(self, post):
