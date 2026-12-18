@@ -100,6 +100,17 @@ class IntroTests(unittest.TestCase):
 		self.assertIn("Take Tennessee", page)
 		self.assertNotIn("keep it close", page)
 
+	def test_calibration_line_stays_out_of_the_wager_note(self):
+		page = wager_note.intro_box_html("Watch Duke at UConn.")
+		self.assertNotIn(wager_note.CALIBRATION_SENTENCE, page)
+		line = wager_note.calibration_html()
+		self.assertIn("15% of the time", line)
+		self.assertIn("84% at 80% to 90%", line)
+		self.assertIn("under 15", line)
+		self.assertNotIn("Take ", line)
+		self.assertNotIn("No side", line)
+		self.assertNotIn("Duke", line)
+
 	def test_html_box_escapes_a_bullet_and_keeps_braces(self):
 		page = wager_note.intro_box_html('A look.\n- <script>alert(1)</script> gap {model}')
 		self.assertIn("&lt;script&gt;", page)
@@ -315,7 +326,8 @@ class GeminiCallTests(unittest.TestCase):
 		])
 		note = wager_note.write_daily_note(slate, _rankings(), "2026-12-13")
 		self.assertIn("One game is worth a look.", note)
-		self.assertIn("Duke vs UConn: Vegas Duke -2, model Duke -1.5. Take UConn.", note)
+		self.assertIn("Duke vs UConn: Vegas Duke -2, model Duke -1.5. No side.", note)
+		self.assertNotIn("Take UConn", note)
 		self.assertNotIn("Le Moyne", note)
 		self.assertNotIn("Bullet", note)
 
@@ -381,6 +393,18 @@ class SideReadingTests(unittest.TestCase):
 		self.assertNotIn("keep it close", text)
 		self.assertNotIn("likes Iowa State", text)
 		self.assertNotIn("favors", text)
+
+	def test_gap_under_3_is_no_side_and_exactly_3_can_still_be_a_side(self):
+		self.assertEqual(wager_note.side_call(-1.0, -3.9), "none")
+		text = wager_note.describe_side("Green Bay", "North Dakota", 2.9, 0.0)
+		self.assertEqual(
+			text,
+			"Green Bay vs North Dakota: Vegas Green Bay +0, model Green Bay +2.9. No side.",
+		)
+		self.assertNotIn("Take ", text)
+		self.assertEqual(wager_note.side_call(0.0, -3.0), "home")
+		called = wager_note.describe_side("Manhattan", "Wagner", 0.0, -3.0)
+		self.assertIn("Take Wagner.", called)
 
 
 if __name__ == "__main__":

@@ -131,6 +131,8 @@ def get_markdown_content(predictions, top_100, date_str, daily_note = None):
 	output.write(wager_note.intro_markdown(daily_note))
 	predictions.to_markdown(buf = output, index = False)
 	output.write('\n\n')
+	output.write(wager_note.CALIBRATION_SENTENCE)
+	output.write('\n\n')
 	output.write('# Top 100 Teams by ELO Rating\n')
 	
 	# Create a copy to avoid modifying the original dataframe
