@@ -35,6 +35,17 @@ MAX_NOTE_CHARS = 2000
 # Absolute away-team spread at or above this is not a wager note game.
 # Exactly 15 is out. Under 15 can still be called.
 MAX_ABS_SPREAD = 15
+# A model-versus-Vegas gap under this is not a side. Exactly 3 can still be called.
+MIN_SIDE_GAP = 3
+# Walk-forward home-win rates on games the page would show (both spreads under 15),
+# 2013-14 through the 2026-12-17 log. Bins of 10 points. Empty outside 10% to 90%
+# because a spread under 15 cannot display those home win probabilities.
+CALIBRATION_SENTENCE = (
+	"On past games this page would have shown, both the model spread and the Vegas spread under 15, "
+	"from the 2013-14 season through December 17, 2026, the home team won 15% of the time when that page showed a 10% to 20% chance, "
+	"23% at 20% to 30%, 34% at 30% to 40%, 45% at 40% to 50%, 53% at 50% to 60%, 64% at 60% to 70%, "
+	"74% at 70% to 80%, and 84% at 80% to 90%, which is the range a spread under 15 can display."
+)
 # Worked example for the away-team spread sign. Kept in the prompt so a
 # +2.2 model number against a -3.5 Vegas number is fading the away team.
 SIGN_EXAMPLE = (
@@ -74,6 +85,11 @@ def intro_box_html(daily_note=None):
 	parts.extend(_note_html_parts(daily_note))
 	inner = "\n        ".join(parts)
 	return "    <div class=\"info\">\n        " + inner + "\n    </div>"
+
+
+def calibration_html():
+	"""One sentence under the predictions table. Separate from the wager note."""
+	return '<p class="calibration">' + html.escape(CALIBRATION_SENTENCE) + "</p>"
 
 
 def _bullet_item(line):
@@ -144,7 +160,7 @@ def _write_daily_note(predictions_df, rankings_df, date_str):
 		return None
 
 	ranks = _rank_lookup(rankings_df)
-	game_lines, blocked = _games_table(predictions_df, ranks)
+	game_lines, blocked, close = _games_table(predictions_df, ranks)
 	if not game_lines:
 		if blocked:
 			print("Daily wager note skipped: no games under a {0}-point spread".format(MAX_ABS_SPREAD))
@@ -157,7 +173,7 @@ def _write_daily_note(predictions_df, rankings_df, date_str):
 	if not text:
 		print("Daily wager note skipped: Gemini call failed")
 		return None
-	note = _drop_blocked_bullets(_clean_note(text), blocked)
+	note = _rewrite_close_bullets(_drop_blocked_bullets(_clean_note(text), blocked), close)
 	if not note:
 		print("Daily wager note skipped: model text was not a usable note")
 		return None
@@ -402,6 +418,43 @@ def _bullet_is_blocked(bullet, blocked):
 	return False
 
 
+_TAKE_REC = re.compile(r" Take .+\.$")
+
+
+def _rewrite_close_bullets(note, close):
+	"""Force No side when the published bullet's gap is under 3 points.
+
+	The prompt already says this. This is the backstop so a model bullet
+	cannot turn a small gap into a side.
+	"""
+	if not note or not close:
+		return note
+	kept = []
+	changed = 0
+	for line in note.replace("\r\n", "\n").split("\n"):
+		stripped = line.strip()
+		item = _bullet_item(stripped)
+		if item is not None and _bullet_matches_close(item, close) and not item.endswith("No side."):
+			new_item = _TAKE_REC.sub(" No side.", item)
+			if new_item != item:
+				changed += 1
+				indent = line[:len(line) - len(line.lstrip(" \t"))]
+				kept.append(indent + stripped[:2] + new_item)
+				continue
+		kept.append(line)
+	if changed:
+		print("Daily wager note: set {0} bullet(s) under a {1}-point gap to No side.".format(changed, MIN_SIDE_GAP))
+	text = "\n".join(kept).strip()
+	return text or None
+
+
+def _bullet_matches_close(bullet, close):
+	for away, home in close:
+		if _name_in_text(away, bullet) and _name_in_text(home, bullet):
+			return True
+	return False
+
+
 def _name_in_text(name, text):
 	"""True when name appears as its own team, not as a prefix of a longer one."""
 	name = _strip_star(name).strip()
@@ -430,7 +483,10 @@ def side_call(model_spread, vegas_spread):
 	Both numbers are the away team's spread. Negative means that team is favored.
 	A model number more positive than Vegas fades the away team (call "home").
 	A model number more negative than Vegas takes the away team (call "away").
+	A gap under 3 points is not a side. Exactly 3 can still be called.
 	"""
+	if abs(float(model_spread) - float(vegas_spread)) < MIN_SIDE_GAP:
+		return "none"
 	if model_spread > vegas_spread + 1e-9:
 		return "home"
 	if vegas_spread > model_spread + 1e-9:
@@ -529,6 +585,7 @@ def _games_table(predictions_df, ranks):
 	"""
 	lines = []
 	blocked = []
+	close = []
 	for _, row in predictions_df.iterrows():
 		vegas = _number(row["Live Away Spread"])
 		if vegas is None:
@@ -547,6 +604,8 @@ def _games_table(predictions_df, ranks):
 		if model is None:
 			reading = "Model spread is missing. Do not call a side."
 		else:
+			if abs(float(model) - float(vegas)) < MIN_SIDE_GAP:
+				close.append((away, home))
 			reading = describe_side(away, home, model, vegas)
 		lines.append(
 			"{away} | {away_rank} | {away_prob} | {home} | {home_rank} | {home_prob} | {site} | {model} | {vegas} | {gap} | {reading}".format(
@@ -563,7 +622,7 @@ def _games_table(predictions_df, ranks):
 				reading=reading,
 			)
 		)
-	return lines, blocked
+	return lines, blocked, close
 
 
 def _prompt(date_str, top10, game_lines):
@@ -606,12 +665,17 @@ def _prompt(date_str, top10, game_lines):
 		"team's spread, same sign rules as above. A game at exactly {cap} is out. Under {cap} "
 		"can still be called. Those games are already omitted from the table. Do not mention "
 		"them in the prose or the bullets.\n\n"
+		"A gap under 3 points is not a side. When the absolute difference between the model "
+		"spread and the Vegas spread is under 3, the Bullet column says \"No side.\" Publish "
+		"that rec. Do not turn it into a Take, including when both teams are in the Elo top 10. "
+		"A gap of 3 or more can still be a side. Games at a {cap}-point spread stay out.\n\n"
 		"Use your judgment about which other games are worth a look. These spots are not a "
 		"hard filter that blocks every other game under the 15-point rule, but a game that "
 		"meets one of them must be a bullet:\n"
 		"- At least one of the two teams is in the Elo top 50, the absolute gap is 5 points "
 		"or more, and the Vegas absolute spread is under 12.5.\n"
-		"- The two teams are both in the Elo top 10, even when the gap is small.\n"
+		"- The two teams are both in the Elo top 10, even when the gap is small. If that gap "
+		"is under 3, the bullet still runs and the rec stays \"No side.\"\n"
 		"If no game in the table meets either line, and you have no other game worth a bullet, "
 		"write one sentence that says so. Do not name a matchup you are not bulleting.\n"
 		"Games with no live Vegas spread are already omitted. Do not invent lines for them.\n"
