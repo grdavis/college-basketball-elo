@@ -1,6 +1,14 @@
 name: daily-predictions
 on:
   workflow_dispatch:
+  # Backup for cron-job.org, which dispatches this workflow at 6:00 AM Pacific.
+  # GitHub's scheduler can start hours late; the job below skips a scheduled
+  # run when today's card is already on the site.
+  schedule: # daily at 9 AM EST / 6 AM PST
+    - cron: '0 14 * * *'
+concurrency:
+  group: daily-predictions
+  cancel-in-progress: false
 jobs:
   job1:
     name: predict
@@ -9,17 +17,36 @@ jobs:
       - name: checkout repo content
         uses: actions/checkout@v2 # checkout the repository content to github runner
 
+      - name: skip scheduled backup if today is already published
+        id: gate
+        run: |
+          today=$(TZ=America/Los_Angeles date +%Y-%m-%d)
+          already=false
+          if grep -q "NCAAM ELO Game Predictions for ${today}" docs/index.md; then
+            already=true
+          fi
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$already" = "true" ]; then
+            echo "Scheduled backup skipped; ${today} is already published."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Running predictions for ${today} (event=${{ github.event_name }}, already_published=${already})."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: setup python
+        if: steps.gate.outputs.run == 'true'
         uses: actions/setup-python@v2
         with:
           python-version: '3.8.15' # install the python version needed
           
       - name: install python packages
+        if: steps.gate.outputs.run == 'true'
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           
       - name: execute py script # run predictions.py
+        if: steps.gate.outputs.run == 'true'
         env:
           DATAWRAPPER_API_TOKEN: ${{ secrets.DATAWRAPPER_API_TOKEN }}
           DW_PREDICTIONS_CHART_ID: ${{ secrets.DW_PREDICTIONS_CHART_ID }}
@@ -33,6 +60,7 @@ jobs:
         run: python predictions.py -A
           
       - name: commit files
+        if: steps.gate.outputs.run == 'true'
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
@@ -40,6 +68,7 @@ jobs:
           git commit -m "update data and make predictions" -a
           
       - name: push changes
+        if: steps.gate.outputs.run == 'true'
         uses: ad-m/github-push-action@v0.6.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
