@@ -304,6 +304,7 @@ def save_datawrapper_embeds(predictions_url, rankings_url, date_str, markdown_co
         daily_note: Optional Gemini note shown under the repo link in the blue box
     """
     intro_html = wager_note.intro_box_html(daily_note)
+    calibration_html = wager_note.calibration_html()
     markdown_section = ""
     if markdown_content:
         # We use a visually hidden div to store the markdown content.
@@ -358,6 +359,10 @@ def save_datawrapper_embeds(predictions_url, rankings_url, date_str, markdown_co
         .info li {{
             margin: 0.35em 0;
         }}
+        .calibration {{
+            margin: 12px 0 0;
+            color: #333;
+        }}
         a {{
             color: #0066cc;
             text-decoration: none;
@@ -387,6 +392,7 @@ def save_datawrapper_embeds(predictions_url, rankings_url, date_str, markdown_co
         <h2>Today's Game Predictions</h2>
         <iframe title="Daily Predictions" aria-label="Table" src="{predictions_url}" 
                 scrolling="no" frameborder="0" style="width: 100%; min-height: 600px; border: none;"></iframe>
+        {calibration_html}
     </div>
 
     <div class="chart-container">
@@ -427,6 +433,7 @@ def save_fallback_html(predictions_df, rankings_df, date_str, markdown_content, 
         daily_note: Optional Gemini note shown under the repo link in the blue box
     """
     intro_html = wager_note.intro_box_html(daily_note)
+    calibration_html = wager_note.calibration_html()
     pred_html = predictions_df.to_html(index=False, border=0, classes="styled-table", escape=False)
     rank_html = rankings_df.to_html(index=True, border=0, classes="styled-table", escape=False)
 
@@ -479,6 +486,10 @@ def save_fallback_html(predictions_df, rankings_df, date_str, markdown_content, 
         }}
         .info li {{
             margin: 0.35em 0;
+        }}
+        .calibration {{
+            margin: 12px 0 0;
+            color: #333;
         }}
         a {{
             color: #0066cc;
@@ -536,6 +547,7 @@ def save_fallback_html(predictions_df, rankings_df, date_str, markdown_content, 
     <div class="chart-container">
         <h2>Today's Game Predictions</h2>
         {pred_html}
+        {calibration_html}
     </div>
 
     <div class="chart-container">

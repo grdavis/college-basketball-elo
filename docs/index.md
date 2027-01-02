@@ -143,6 +143,8 @@ Today's slate features significant market mispricings on top-50 contenders along
 |         0 | Cal State Bakersfield    | 42%              |                 2.2 | 1.5                | Sacramento State         | 58%              |                -2.2 | 0.7                |
 |         0 | Loyola Marymount         | 17%              |                11.3 | 12.5               | Seattle                  | 83%              |               -11.3 | 1.2                |
 
+On past games this page would have shown, both the model spread and the Vegas spread under 15, from the 2013-14 season through December 17, 2026, the home team won 15% of the time when that page showed a 10% to 20% chance, 23% at 20% to 30%, 34% at 30% to 40%, 45% at 40% to 50%, 53% at 50% to 60%, 64% at 60% to 70%, 74% at 70% to 80%, and 84% at 80% to 90%, which is the range a spread under 15 can display.
+
 # Top 100 Teams by ELO Rating
 |     | Team              |   Elo Rating |   7 Day Change |
 |----:|:------------------|-------------:|---------------:|
